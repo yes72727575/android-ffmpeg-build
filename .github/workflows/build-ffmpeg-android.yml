@@ -1,0 +1,61 @@
+name: Build FFmpeg arm64-v8a
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-ndk@v2
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y nasm yasm pkg-config curl tar xz-utils
+
+      - name: Build FFmpeg for arm64-v8a
+        run: |
+          set -e
+          curl -L https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cd ffmpeg-7.1
+
+          TOOLCHAIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          API=29
+
+          ./configure \
+            --target-os=android \
+            --arch=aarch64 \
+            --cpu=armv8-a \
+            --enable-cross-compile \
+            --cross-prefix="$TOOLCHAIN/bin/aarch64-linux-android${API}-" \
+            --cc="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang" \
+            --cxx="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang++" \
+            --sysroot="$TOOLCHAIN/sysroot" \
+            --pkg-config=pkg-config \
+            --enable-small \
+            --disable-shared \
+            --enable-static \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-network \
+            --disable-autodetect \
+            --enable-gpl \
+            --enable-version3 \
+            --extra-cflags="-O3 -fPIE" \
+            --extra-ldflags="-pie"
+
+          make -j"$(nproc)"
+          cp ffmpeg ../libffmpeg.so
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: handroid-ffmpeg-arm64-v8a
+          path: libffmpeg.so
