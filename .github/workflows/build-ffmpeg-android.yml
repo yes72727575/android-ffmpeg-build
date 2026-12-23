@@ -1,28 +1,4 @@
-name: Build FFmpeg arm64-v8a
-
-on:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y nasm yasm pkg-config curl unzip tar xz-utils
-
-      - name: Install Android NDK
-        run: |
-          set -e
-          NDK_VERSION="r27c"
-          curl -L "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" -o ndk.zip
-          unzip -q ndk.zip -d "$RUNNER_TEMP/ndk"
-          NDK_ROOT="$RUNNER_TEMP/ndk/android-ndk-${NDK_VERSION}"
-          echo "NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
-
-      - name: Build FFmpeg for arm64-v8a
+- name: Build FFmpeg for arm64-v8a
         run: |
           set -e
           curl -L https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz -o ffmpeg.tar.xz
@@ -31,18 +7,21 @@ jobs:
 
           TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
           API=29
+          BIN="$TOOLCHAIN/bin"
 
           ./configure \
             --target-os=android \
             --arch=aarch64 \
             --cpu=armv8-a \
             --enable-cross-compile \
-            --cross-prefix="$TOOLCHAIN/bin/aarch64-linux-android${API}-" \
-            --cc="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang" \
-            --cxx="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang++" \
+            --cc="$BIN/aarch64-linux-android${API}-clang" \
+            --cxx="$BIN/aarch64-linux-android${API}-clang++" \
+            --ar="$BIN/llvm-ar" \
+            --ranlib="$BIN/llvm-ranlib" \
+            --strip="$BIN/llvm-strip" \
+            --nm="$BIN/llvm-nm" \
             --sysroot="$TOOLCHAIN/sysroot" \
             --pkg-config=pkg-config \
-            --enable-small \
             --disable-shared \
             --enable-static \
             --disable-doc \
@@ -56,9 +35,3 @@ jobs:
 
           make -j"$(nproc)"
           cp ffmpeg ../libffmpeg.so
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: handroid-ffmpeg-arm64-v8a
-          path: libffmpeg.so
