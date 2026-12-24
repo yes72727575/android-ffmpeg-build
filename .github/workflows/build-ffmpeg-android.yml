@@ -1,67 +1,96 @@
-name: Build FFmpeg arm64-v8a
+name: FFmpeg Android arm64 (x264 + x265 + SVT-AV1)
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
 
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y nasm yasm pkg-config curl unzip tar xz-utils
+      - name: Araclar
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config make git
 
-      - name: Install Android NDK
+      - name: Ortam
         run: |
-          set -e
-          NDK_VERSION="r27c"
-          curl -L "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" -o ndk.zip
-          unzip -q ndk.zip -d "$RUNNER_TEMP/ndk"
-          NDK_ROOT="$RUNNER_TEMP/ndk/android-ndk-${NDK_VERSION}"
-          echo "NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          echo "NDK=$NDK" >> $GITHUB_ENV
+          echo "TC=$TC" >> $GITHUB_ENV
+          echo "PREFIX=$GITHUB_WORKSPACE/prefix" >> $GITHUB_ENV
+          echo "CCA=$TC/bin/aarch64-linux-android29-clang" >> $GITHUB_ENV
+          echo "CXXA=$TC/bin/aarch64-linux-android29-clang++" >> $GITHUB_ENV
 
-      - name: Build FFmpeg for arm64-v8a
+      - name: x264
         run: |
-          set -e
-          curl -L https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz -o ffmpeg.tar.xz
-          tar -xf ffmpeg.tar.xz
-          cd ffmpeg-7.1
+          git clone --depth 1 -b stable https://code.videolan.org/videolan/x264.git
+          cd x264
+          CC="$CCA" ./configure --prefix="$PREFIX" --host=aarch64-linux-android \
+            --cross-prefix="$TC/bin/llvm-" --sysroot="$TC/sysroot" \
+            --enable-static --enable-pic --disable-cli
+          make -j$(nproc)
+          make install
 
-          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
-          API=29
-          BIN="$TOOLCHAIN/bin"
+      - name: x265
+        run: |
+          git clone --depth 1 -b 4.1 https://bitbucket.org/multicoreware/x265_git.git
+          cmake -S x265_git/source -B x265_build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
+            -DCROSS_COMPILE_ARM64=ON -DENABLE_SVE=OFF -DENABLE_SVE2=OFF
+          cmake --build x265_build -j$(nproc)
+          cmake --install x265_build
+          sed -i 's/^Libs.private:.*/Libs.private: -lm -ldl/' "$PREFIX/lib/pkgconfig/x265.pc"
 
-          ./configure \
-            --target-os=android \
-            --arch=aarch64 \
-            --cpu=armv8-a \
-            --enable-cross-compile \
-            --cc="$BIN/aarch64-linux-android${API}-clang" \
-            --cxx="$BIN/aarch64-linux-android${API}-clang++" \
-            --ar="$BIN/llvm-ar" \
-            --ranlib="$BIN/llvm-ranlib" \
-            --strip="$BIN/llvm-strip" \
-            --nm="$BIN/llvm-nm" \
-            --sysroot="$TOOLCHAIN/sysroot" \
-            --pkg-config=pkg-config \
-            --disable-shared \
-            --enable-static \
-            --disable-doc \
-            --disable-avdevice \
-            --disable-network \
-            --disable-autodetect \
-            --enable-gpl \
-            --enable-version3 \
-            --extra-cflags="-O3 -fPIE" \
-            --extra-ldflags="-pie"
+      - name: SVT-AV1
+        run: |
+          git clone --depth 1 -b v2.3.0 https://gitlab.com/AOMediaCodec/SVT-AV1.git
+          cmake -S SVT-AV1 -B svt_build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DBUILD_DEC=OFF
+          cmake --build svt_build -j$(nproc)
+          cmake --install svt_build
+          sed -i 's/^Libs.private:.*/Libs.private: -lm -ldl/' "$PREFIX/lib/pkgconfig/SvtAv1Enc.pc"
 
-          make -j"$(nproc)"
+      - name: FFmpeg
+        run: |
+          git clone --depth 1 -b n7.1.1 https://github.com/FFmpeg/FFmpeg.git
+          cd FFmpeg
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+          ./configure --target-os=android --arch=aarch64 --cpu=armv8-a \
+            --enable-cross-compile --cc="$CCA" --cxx="$CXXA" --ld="$CXXA" \
+            --ar="$TC/bin/llvm-ar" --ranlib="$TC/bin/llvm-ranlib" \
+            --strip="$TC/bin/llvm-strip" --nm="$TC/bin/llvm-nm" \
+            --sysroot="$TC/sysroot" \
+            --pkg-config=pkg-config --pkg-config-flags=--static \
+            --disable-shared --enable-static --disable-doc --disable-avdevice \
+            --disable-network --disable-autodetect \
+            --enable-gpl --enable-version3 \
+            --enable-libx264 --enable-libx265 --enable-libsvtav1 \
+            --extra-cflags="-O3 -fPIE -I$PREFIX/include" \
+            --extra-ldflags="-pie -static-libstdc++ -L$PREFIX/lib -Wl,-z,max-page-size=16384" \
+            || { tail -50 ffbuild/config.log; exit 1; }
+          make -j$(nproc) ffmpeg
+          "$TC/bin/llvm-strip" ffmpeg
           cp ffmpeg ../libffmpeg.so
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Kontrol
+        run: |
+          for e in LIBX264 LIBX265 LIBSVTAV1; do
+            grep "define CONFIG_${e}_ENCODER 1" FFmpeg/config_components.h
+          done
+          "$TC/bin/llvm-readelf" -d libffmpeg.so | grep NEEDED
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: handroid-ffmpeg-arm64-v8a
+          name: libffmpeg-arm64
           path: libffmpeg.so
